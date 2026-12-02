@@ -10,7 +10,7 @@
 // lists every violation, so a local run fails the same way the gate
 // would instead of shipping a dossier the scorer rejects.
 
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
@@ -104,6 +104,24 @@ function collectRefusals(): string[] {
   return problems;
 }
 
+// The grader's output folder is a mount point the program must never
+// remove, recreate or chmod: only its contents belong to the program.
+// Files copied out of the repository arrive read-only (mode 0444) and
+// directories arrive 0555, so every staged entry gets the grader's own
+// modes after the copy: 0644 for files, 0755 for directories.
+function fixModes(dir: string): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isSymbolicLink()) continue;
+    if (entry.isDirectory()) {
+      fixModes(full);
+      chmodSync(full, 0o755);
+    } else if (entry.isFile()) {
+      chmodSync(full, 0o644);
+    }
+  }
+}
+
 function stage(): boolean {
   // Never wipe the repository itself or the filesystem root if a bad
   // MAKEFUN_OUTPUT_DIR ever points there: staging deletes first.
@@ -112,13 +130,18 @@ function stage(): boolean {
     console.error(`main.ts: refused — output directory ${resolvedOut} is not safe to wipe`);
     return false;
   }
-  rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
+  // Clear only what is inside the output directory; the directory
+  // itself stays exactly where the grader mounted it.
+  for (const entry of readdirSync(outDir)) {
+    rmSync(join(outDir, entry), { recursive: true, force: true });
+  }
   cpSync(join(repoRoot, 'game'), join(outDir, 'game'), { recursive: true });
   mkdirSync(join(outDir, 'screenshots'), { recursive: true });
   if (existsSync(join(repoRoot, 'screenshots'))) {
     cpSync(join(repoRoot, 'screenshots'), join(outDir, 'screenshots'), { recursive: true });
   }
+  fixModes(outDir);
   return true;
 }
 
@@ -146,6 +169,7 @@ function main(): void {
     return;
   }
   writeFileSync(join(outDir, 'dossier.json'), dossier);
+  chmodSync(join(outDir, 'dossier.json'), 0o644);
   const gameFiles = listEntries(join(outDir, 'game'));
   const shots = listEntries(join(outDir, 'screenshots'));
   console.log(
